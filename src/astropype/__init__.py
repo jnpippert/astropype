@@ -14,7 +14,7 @@ one file and can be used on its own or with ``astropype.pool.init_pool``::
     reduced = dividefits(debiased, flat, nproc=4)         # ds<name>.fits
 """
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 
 from .fitstools import (  # noqa: E402
     binfits,
