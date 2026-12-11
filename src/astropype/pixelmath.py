@@ -11,10 +11,11 @@ __all__ = [
     "clip_distribution",
     "replace_nans",
     "fit_sky_model",
+    "kappa_sigma_clipping",
 ]
 
 
-def fit_sky_model(data: np.ndarray) -> np.ndarray:
+def fit_sky_model(data: np.ndarray, box_size: int = 10) -> np.ndarray:
     """
     Fits a 2D background model to a 2D image.
 
@@ -33,7 +34,7 @@ def fit_sky_model(data: np.ndarray) -> np.ndarray:
     sigma_clip_fn = SigmaClip(sigma=3, cenfunc="median")
     background = Background2D(
         data,
-        (10, 10),
+        (box_size, box_size),
         filter_size=(7, 7),
         sigma_clip=sigma_clip_fn,
         bkg_estimator=MedianBackground(),
@@ -197,3 +198,35 @@ def replace_nans(
         return array[radius:-radius, radius:-radius]
     logger.warning("no replacing method applied. Returning unchanged array.")
     return array
+
+
+def kappa_sigma_clipping(data: np.ndarray, k: float, q: float = None, iterations: int = 1) -> np.ndarray:
+    """
+    Clips a stack of frames pixel by pixel: along axis 0, values above
+    median + k * std or below median - q * std become NaN. Repeated
+    `iterations` times (each pass recomputes median/std from what is left).
+
+    Parameters
+    ----------
+    data : np.ndarray
+        Stack of shape (n_frames, ny, nx).
+    k, q : float
+        Upper and lower clipping factor; q defaults to k.
+
+    Returns
+    -------
+    clipped : np.ndarray
+        float32 copy of the stack with clipped values set to NaN.
+    """
+    data = np.array(data, dtype=np.float32)
+    if not isinstance(q, (float, int)):
+        q = k
+    for _ in range(max(int(iterations), 1)):
+        med = np.nanmedian(data, axis=0)
+        std = np.nanstd(data, axis=0)
+        with np.errstate(invalid="ignore"):
+            clip = (data > med + k * std) | (data < med - q * std)
+        if not clip.any():
+            break
+        data[clip] = np.nan
+    return data

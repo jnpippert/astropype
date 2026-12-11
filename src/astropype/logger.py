@@ -1,13 +1,18 @@
 import logging
 import multiprocessing
-from datetime import datetime
+from contextlib import contextmanager
 from logging.handlers import QueueHandler
+from pathlib import Path
 
 
 class LevelFormatter(logging.Formatter):
     def format(self, record):
         record.levelname = f"{record.levelname:<7}"  # 7 - For longest level WARNING
         return super().format(record)
+
+
+def _formatter() -> logging.Formatter:
+    return LevelFormatter(fmt="[%(levelname)s] %(asctime)s : %(message)s", datefmt="%m/%d/%Y %H:%M:%S")
 
 
 class Logger:
@@ -32,34 +37,13 @@ class Logger:
             # land in the one logfile it already opened.
             return
 
-        # Create handlers
+        # Console only. No logfile is opened at import: a run opens its own
+        # with log_to_file() (e.g. one logfile per reduction run),
+        # so merely importing astropype never litters the cwd with logs.
         console_handler = logging.StreamHandler()
-
-        timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        # delay=True: don't open the file until the first record is actually
-        # written through this handler. Combined with configure_worker_logging()
-        # stripping this handler before a worker ever logs anything, this is
-        # what actually guarantees workers never create their own logfile -
-        # multiprocessing.parent_process() above can read as None too early
-        # in a worker's bootstrap (its args are unpickled, importing this
-        # module, before multiprocessing finishes setting up that child's own
-        # bookkeeping), so it's a best-effort skip, not a hard guarantee.
-        file_handler = logging.FileHandler(f"{timestamp}.log", encoding="utf-8", delay=True)
-
-        # Set levels for handlers
         console_handler.setLevel(logging.INFO)
-        file_handler.setLevel(logging.DEBUG)
-
-        # Create formatters and add them to handlers
-        formatter = LevelFormatter(
-            fmt="[%(levelname)s] %(asctime)s : %(message)s", datefmt="%m/%d/%Y %H:%M:%S"
-        )
-        console_handler.setFormatter(formatter)
-        file_handler.setFormatter(formatter)
-
-        # Add handlers to logger
+        console_handler.setFormatter(_formatter())
         self.logger.addHandler(console_handler)
-        self.logger.addHandler(file_handler)
 
     @staticmethod
     def get_logger():
@@ -83,6 +67,29 @@ def configure_worker_logging(queue):
     for handler in list(worker_logger.handlers):
         worker_logger.removeHandler(handler)
     worker_logger.addHandler(QueueHandler(queue))
+
+
+@contextmanager
+def log_to_file(path):
+    """Also write every record (DEBUG and up) to ``path`` while the block runs.
+
+    Records from multiprocessing pool workers reach the file too, since
+    init_pool() relays them to whatever handlers are attached when it starts.
+    The file is only created once the block is entered.
+
+    >>> with log_to_file(pipeline_dir / "pipeline.log"):
+    ...     run(config)
+    """
+    handler = logging.FileHandler(Path(path), encoding="utf-8")
+    handler.setLevel(logging.DEBUG)
+    handler.setFormatter(_formatter())
+    target = Logger().logger
+    target.addHandler(handler)
+    try:
+        yield handler
+    finally:
+        target.removeHandler(handler)
+        handler.close()
 
 
 logger_instance = Logger()

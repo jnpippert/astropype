@@ -5,7 +5,14 @@ from astropy.io import fits
 from tqdm import tqdm
 import pandas as pd
 from .logger import logger
-__all__ = ["contains_substring", "get_filepaths", "copy_files", "rename_files", "remove_files"]
+__all__ = [
+    "contains_substring", "get_filepaths", "copy_files", "rename_files", "remove_files", "night_of", "stage_files",
+    "ORIGPATH_KEY", "ORIGFILE_KEY", "archive_original",
+]
+
+# header keywords of a staged copy that name its archive original
+ORIGPATH_KEY = "ORIGPATH"
+ORIGFILE_KEY = "ORIGFILE"
 
 
 def contains_substring(string: str, contents: list) -> bool:
@@ -185,3 +192,72 @@ def sort_files_by_obsdate(files : list[Path]) -> list[Path]:
     logger.debug(f"\n{df}")
     df = df.sort_values(by=["date"],ascending=True)
     return [Path(row["path"]).joinpath(row["filename"]) for index,row in df.iterrows()]
+
+
+def night_of(file: Path) -> str:
+    """Observing night (YYYYMMDD) of an archive frame: its night folder,
+    else the date of DATE-OBS."""
+    folder = Path(file).parent.name
+    if len(folder) == 8 and folder.isdigit():
+        return folder
+    return pd.Timestamp(fits.getval(file, "DATE-OBS")).strftime("%Y%m%d")
+
+
+def stage_files(files: list, destination: Path, night: str = None, prefix: str = "qhy") -> list[Path]:
+    """
+    Copy archive frames into a work directory under readable names,
+    ``<object>_<filter>_<prefix>_<night>_<NNN>.fits`` numbered in observation
+    order (bias_pipeline/dark_pipeline become bias/dark). The originals are
+    never touched; each copy's header gets ORIGPATH (full path) and ORIGFILE
+    (file name) of its original, kept through every later step.
+
+    Parameters
+    ----------
+    files : list
+        Archive frames to copy.
+    destination : Path
+        Work directory (created if needed).
+    night : str, optional
+        Night used in the names (e.g. the flat night for sky flats);
+        default is each file's own night.
+    prefix : str
+        Short camera name in the file names (e.g. ``qhy``).
+
+    Returns
+    -------
+    staged : list[Path]
+        The copies, in observation order.
+    """
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    staged = []
+    counters: dict = {}
+    for file in sort_files_by_obsdate([Path(f) for f in files]):
+        header = fits.getheader(file)
+        obj = str(header.get("OBJECT", "frame")).strip().lower()
+        obj = {"bias_pipeline": "bias", "dark_pipeline": "dark"}.get(obj, obj) or "frame"
+        band = str(header.get("FILTER", "")).strip() or "NA"
+        date = night or night_of(file)
+        stem = f"{obj}_{band}_{prefix}_{date}"
+        counters[stem] = counters.get(stem, 0) + 1
+        target = destination / f"{stem}_{counters[stem]:03d}.fits"
+        with fits.open(file) as hdul:  # data stays as stored (not scaled)
+            hdul[0].header[ORIGFILE_KEY] = (Path(file).name, "archive file name")
+            hdul[0].header[ORIGPATH_KEY] = (str(Path(file).absolute()), "archive file path")
+            hdul.writeto(target, overwrite=True)
+        staged.append(target)
+    logger.info(f"staged {len(staged)} files in {destination}")
+    return staged
+
+
+def archive_original(file) -> Path | None:
+    """The archive original of a pipeline file (from its ORIGPATH header), if
+    that file still exists and is not `file` itself."""
+    try:
+        value = fits.getval(file, ORIGPATH_KEY)
+    except (KeyError, OSError, IndexError):
+        return None
+    original = Path(str(value))
+    if original.exists() and original.resolve() != Path(file).resolve():
+        return original
+    return None

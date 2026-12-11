@@ -20,6 +20,9 @@ __all__ = [
     "dust_func",
     "expand_func",
     "bin_func",
+    "norm_func",
+    "model_func",
+    "model_scale_func",
 ]
 
 
@@ -45,12 +48,17 @@ def divide_func(file: Path, kwargs: dict) -> tuple:
 
 def rotate_func(file: Path, kwargs: dict) -> tuple:
     data, header = fits.getdata(file, header=True)
-    if header["TRACK"] in ["1"]:
+    # TRACK = 1: taken after a meridian flip, so the frame is upside down.
+    # The camera writes the same CD matrix for every frame, and it describes
+    # the frame turned back: so the pixels rotate, the CD matrix stays (checked
+    # with SCAMP on M33, 2026-12-10). Only the reference pixel moves with the
+    # pixels.
+    if str(header.get("TRACK", "")).strip() == "1":
         data = np.rot90(data, 2)
-        header["CD1_1"] = -header["CD1_1"]
-        header["CD1_2"] = -header["CD1_2"]
-        header["CD2_1"] = -header["CD2_1"]
-        header["CD2_2"] = -header["CD2_2"]
+        ny, nx = data.shape
+        if "CRPIX1" in header and "CRPIX2" in header:
+            header["CRPIX1"] = nx + 1 - header["CRPIX1"]
+            header["CRPIX2"] = ny + 1 - header["CRPIX2"]
         header["HISTORY"] = f"rotated image by 180 degree"
     else:
         header["HISTORY"] = "rotated image by 0 degree"
@@ -63,6 +71,11 @@ def crop_func(file: Path, kwargs: dict) -> tuple:
     rows = kwargs["crop_rows"]
     cols = kwargs["crop_cols"]
     data = data[rows[0]:rows[1], cols[0]:cols[1]]
+    # the reference pixel keeps pointing at the same sky position
+    if "CRPIX1" in header and cols[0]:
+        header["CRPIX1"] = header["CRPIX1"] - cols[0]
+    if "CRPIX2" in header and rows[0]:
+        header["CRPIX2"] = header["CRPIX2"] - rows[0]
     header["HISTORY"] = f"cropped image [{rows[0]}:{rows[1]}, {cols[0]}:{cols[1]}]"
     header["HISTORY"] = f"new size: {data.shape}"
     header["HISTORY"] = f"added file prefix: {kwargs['prefix']}"
@@ -189,3 +202,38 @@ def bin_func(file : Path, kwargs : dict) -> tuple:
     header["CRPIX2"] //= kwargs["bin_factor"]
 
     return bin_funcs[kwargs["bin_method"]](bin_funcs[kwargs["bin_method"]](reshaped_data,axis=1),axis=2), header
+
+
+def norm_func(file: Path, kwargs: dict) -> tuple:
+    data, header = fits.getdata(file, header=True)
+    data = data.astype(np.float32)
+    header["HISTORY"] = "----------"
+    header["HISTORY"] = "normalized by central max value"
+    header["HISTORY"] = f"central sky model value = {kwargs['value']}"
+    header["HISTORY"] = f"added file prefix: {kwargs['prefix']}"
+    data /= kwargs["value"]
+    return data, header
+
+
+def model_func(file: Path, kwargs: dict) -> tuple:
+    data, header = fits.getdata(file, header=True)
+    model = fit_sky_model(data.astype(np.float32), box_size=kwargs["box_size"])
+    header["OBJECT"] = "sky_model"
+    header["HISTORY"] = "----------"
+    header["HISTORY"] = "fitted 2D background model"
+    header["HISTORY"] = f"added file prefix: {kwargs['prefix']}"
+    return model.astype(np.float32), header
+
+
+def model_scale_func(file: Path, kwargs: dict) -> tuple:
+    """Scale a frame by the ratio of the reference sky model to its own
+    sky model (``<model_prefix><name>`` next to it), so all flats share
+    the reference illumination level."""
+    data, header = fits.getdata(file, header=True)
+    data = data.astype(np.float32)
+    model = file.with_name(kwargs["model_prefix"] + file.name)
+    header["HISTORY"] = "----------"
+    header["HISTORY"] = "scaled by ratio of the sky models"
+    header["HISTORY"] = f"added file prefix: {kwargs['prefix']}"
+    data *= fits.getdata(kwargs["reference_model"]) / fits.getdata(model)
+    return data, header

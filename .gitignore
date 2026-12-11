@@ -13,3 +13,8 @@ venv/
 htmlcov/
 .env
 .DS_Store
+
+# raw data and run output: never in git
+archive/
+*.log
+.claude/settings.local.json
