@@ -33,7 +33,7 @@ reduced = dividefits(debiased, flat, nproc=4)         # ds<name>.fits
 | `astropype.fitstools` | `subtractfits`, `dividefits`, `cropfits`, `rotatefits`, `binfits`, `subtract_overscan`, `normfits`, `scalefits`, `modelfits` |
 | `astropype.funcs` | the per-file workers behind them (`subtract_func`, `divide_func`, …), usable on their own or with `astropype.pool.init_pool` |
 | `astropype.master` | `MasterBias`, `MasterDark`, `MasterFlat`, `combine_frames` (mean, median, kappa-sigma; row blocks, so large stacks fit in memory) |
-| `astropype.hotpixel` | hot-pixel masks from darks (`create_mask`, also `python -m astropype.hotpixel`), `write_weights` for SExtractor/SWarp weight maps |
+| `astropype.hotpixel` | hot-pixel masks from darks (`create_mask`, also `python -m astropype.hotpixel`), `write_weights` for SExtractor/SWarp weight maps (optionally with saturated pixels at weight 0) |
 | `astropype.sky`, `astropype.badpixel`, `astropype.pixelmath` | sky models, star masks, bad pixels, clipping |
 | `astropype.utilities` | staging archive frames under readable names, file helpers |
 | `astropype.logger` | the shared logger; `log_to_file(path)` for one logfile per run |

@@ -20,9 +20,10 @@ darks and settings (NFRAMES, EXPTIME, TEMPAVG, READMODE, GAIN, OFFSET, KAPPA,
 BOX, NHOT, NCOLD, ...).
 
 ``write_weights`` gives every frame a copy of the mask as its weight map
-``<frame>.weight.fits`` (all 1 without a mask). Made from the raw frames, the
-weight maps can then be cropped and rotated together with them
-(``cropfits``, ``rotatefits``).
+``<frame>.weight.fits`` (all 1 without a mask); with a ``saturation`` level,
+the frame's saturated pixels (raw value >= the level) get weight 0 too. Made
+from the raw frames, the weight maps can then be cropped and rotated together
+with them (``cropfits``, ``rotatefits``).
 
 Command line::
 
@@ -47,12 +48,14 @@ from .logger import logger
 from .master import COMBINE_METHODS, DEFAULT_FILE_PREFIX, combine_frames
 
 __all__ = [
-    "MASK_KEY", "WEIGHT_SUFFIX", "DEFAULT_KAPPA", "DEFAULT_BOX", "DEFAULT_METHOD", "MaskResult",
+    "MASK_KEY", "SATURATION_KEY", "NSATURATED_KEY", "WEIGHT_SUFFIX", "DEFAULT_KAPPA", "DEFAULT_BOX", "DEFAULT_METHOD", "MaskResult",
     "detect", "create_mask", "mask_filename", "weight_name", "write_weights", "mask_summary", "main",
 ]
 
 # header key of a weight map naming the mask it was made from
 MASK_KEY = "HPMASK"
+# header keys of a weight map: the saturation level, and how many pixels reach it
+SATURATION_KEY, NSATURATED_KEY = "SATLEVEL", "NSATUR"
 # <frame>.fits -> <frame>.weight.fits: SWarp's default WEIGHT_SUFFIX
 WEIGHT_SUFFIX = ".weight.fits"
 DEFAULT_KAPPA, DEFAULT_BOX, DEFAULT_METHOD = 5.0, 5, "median"
@@ -233,18 +236,22 @@ def weight_name(frame) -> Path:
     return frame.with_name(frame.name.removesuffix(".fits") + WEIGHT_SUFFIX)
 
 
-def write_weights(frames: list, mask, destination) -> list[Path]:
+def write_weights(frames: list, mask, destination, saturation: float | None = None) -> list[Path]:
     """
     One weight map per frame, ``<destination>/<frame name>``, with the
     frame's header (so TRACK, DATE-OBS and the WCS travel along through the
     crop and the rotation): a copy of the hot-pixel `mask`, which must have
-    the frames' raw shape, or with `mask` None all 1 (for masks drawn later,
-    see astropype.masking).
+    the frames' raw shape, or with `mask` None all 1 (for masks drawn later).
+    With `saturation` (ADU) the pixels of the raw frame at or above it get
+    weight 0 as well: their true value is unknown, so they never enter a
+    catalogue or a stack. The weight map's header records the level
+    (SATLEVEL) and the number of such pixels (NSATUR).
     """
     data = fits.getdata(Path(mask)).astype(np.uint8) if mask is not None else None
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     weights = []
+    nsaturated = 0
     for frame in frames:
         frame = Path(frame)
         header = fits.getheader(frame)
@@ -257,14 +264,22 @@ def write_weights(frames: list, mask, destination) -> list[Path]:
                 f"the frame {frame.name} {shape[1]} x {shape[0]}: make the mask from darks of this camera"
             )
         else:
-            weight = data
+            weight = data.copy()  # the mask itself stays the same for the next frame
         for key in _SCALING_KEYS:
             header.remove(key, ignore_missing=True, remove_all=True)
         if mask is not None:
             header[MASK_KEY] = (Path(mask).name, "hot-pixel mask; weight 0 = bad pixel")
+        if saturation is not None:
+            saturated = fits.getdata(frame) >= saturation
+            weight[saturated] = 0
+            nsaturated += int(saturated.sum())
+            header[SATURATION_KEY] = (float(saturation), "[ADU] raw pixels at or above it: weight 0")
+            header[NSATURATED_KEY] = (int(saturated.sum()), "saturated pixels set to weight 0")
         fits.writeto(destination / frame.name, weight, header, overwrite=True)
         weights.append(destination / frame.name)
     what = f"hot-pixel mask {Path(mask).name}" if mask is not None else "weight 1 everywhere"
+    if saturation is not None:
+        what += f", saturated pixels (>= {saturation:g} ADU, {nsaturated} in all) weight 0"
     logger.info(f"{what} -> weight maps of {len(weights)} frames")
     return weights
 

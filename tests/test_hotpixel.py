@@ -106,3 +106,32 @@ def test_write_weights(tmp_path, darks):
     fits.writeto(small, np.zeros((10, 10), dtype=np.float32))
     with pytest.raises(ValueError, match="make the mask from darks of this camera"):
         hotpixel.write_weights([small], mask, tmp_path / "weights")
+
+
+def test_write_weights_zeroes_saturated_pixels(tmp_path, darks):
+    mask = hotpixel.create_mask(darks, tmp_path / "m.fits").path
+    frames = []
+    for i, (y, x) in enumerate([(3, 4), (7, 8)]):
+        data = np.full((NY, NX), 1000, dtype=np.uint16)
+        data[y, x] = 65534  # clipped, as the QHY600 does
+        data[y + 1, x] = 65535
+        data[y + 2, x] = 65533  # just below the level: kept
+        header = make_header()
+        header["BZERO"], header["BSCALE"] = 32768, 1
+        frames.append(tmp_path / f"light{i}.fits")
+        fits.PrimaryHDU(data=data, header=header).writeto(frames[-1])
+    weights = hotpixel.write_weights(frames, mask, tmp_path / "weights", saturation=65534)
+    for weight, (y, x) in zip(weights, [(3, 4), (7, 8)]):
+        data, header = fits.getdata(weight, header=True)
+        assert data[y, x] == 0 and data[y + 1, x] == 0 and data[y + 2, x] == 1
+        assert data[HOT[0]] == 0  # the hot pixels too
+        assert header[hotpixel.SATURATION_KEY] == 65534 and header[hotpixel.NSATURATED_KEY] == 2
+    first = fits.getdata(weights[0])
+    assert first[8, 8] == 1  # the second frame's saturated pixel is not in the first's map
+    assert fits.getdata(mask)[3, 4] == 1  # the mask file is untouched
+
+    (alone,) = hotpixel.write_weights(frames[:1], None, tmp_path / "w2", saturation=65534)
+    data, header = fits.getdata(alone, header=True)
+    assert (data == 0).sum() == 2 and hotpixel.MASK_KEY not in header
+    (plain,) = hotpixel.write_weights(frames[:1], None, tmp_path / "w3")
+    assert fits.getdata(plain).min() == 1 and hotpixel.SATURATION_KEY not in fits.getheader(plain)
